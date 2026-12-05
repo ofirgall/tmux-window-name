@@ -15,7 +15,8 @@ fi
 export TMUX_WINDOW_NAME_LAUNCHER="$LAUNCHER"
 
 tmux set -g automatic-rename on # Set automatic-rename on to make #{automatic-rename} be on when a new window is been open without a name
-tmux set-hook -g 'after-new-window[8921]' 'set -wF @tmux_window_name_enabled \#\{automatic-rename\} ; set -w automatic-rename off'
+# also rename at once: without it a new window keeps its spawn name until the next window select
+tmux set-hook -g 'after-new-window[8921]' 'set -wF @tmux_window_name_enabled \#\{automatic-rename\} ; set -w automatic-rename off ; run-shell -b "'"$LAUNCHER $CURRENT_DIR/scripts/rename_session_windows.py"'"'
 tmux set-hook -g 'after-select-window[8921]' "run-shell -b \"$LAUNCHER $CURRENT_DIR/scripts/rename_session_windows.py\""
 
 ############################################################################################
