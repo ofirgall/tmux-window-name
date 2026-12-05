@@ -276,42 +276,51 @@ def parse_shell_command(shell_cmd: List[bytes]) -> Optional[str]:
     return ' '.join(shell_cmd_str[1:])
 
 
+def strip_program_name(program: List[bytes]) -> str:
+    # login shells show as `-zsh`
+    return re.sub(USR_BIN_REMOVER[0], USR_BIN_REMOVER[1], program[0].decode().lstrip('-'))
+
+
+def program_text(program: List[bytes], options: Options) -> str:
+    return b' '.join(program if options.show_program_args else program[:1]).decode()
+
+
 def get_current_program(running_programs: List[bytes], pane: TmuxPane, options: Options) -> Optional[str]:
+    """running_programs: `ps -A -opid,ppid,command` lines without the header"""
     if pane.pane_pid is None:
         raise ValueError(f'Pane id is none, pane: {pane}')
 
-    logging.debug(f"searching for active pane's child with pane_pid={pane.pane_pid}")
+    pane_pid = int(pane.pane_pid)
+    processes = [p for p in (line.split() for line in running_programs) if len(p) > 2]
+    logging.debug(f"searching for active pane's program with pane_pid={pane_pid}")
 
-    for program in running_programs:
-        program = program.split()
+    # `new-window <cmd>`: the shell execs the command, so the pane process itself is the program
+    own = next((p[2:] for p in processes if int(p[0]) == pane_pid), None)
+    if own is not None and strip_program_name(own) not in options.shells:
+        if strip_program_name(own) in options.ignored_programs:
+            logging.debug(f'pane process {own} is ignored')
+            return None
+        return program_text(own, options)
 
-        # if pid matches parse program
-        if int(program[0]) == int(pane.pane_pid):
-            program = program[1:]
-            program_name = program[0].decode()
-            program_name_stripped = re.sub(USR_BIN_REMOVER[0], USR_BIN_REMOVER[1], program_name)
-            logging.debug(
-                f'program={program} program_name={program_name} program_name_stripped={program_name_stripped}'
-            )
+    for program in (p[2:] for p in processes if int(p[1]) == pane_pid):
+        program_name_stripped = strip_program_name(program)
+        logging.debug(f'program={program} program_name_stripped={program_name_stripped}')
 
-            if len(program) > 1 and 'scripts/rename_session_windows.py' in program[1].decode():
-                logging.debug(f'skipping {program[1]}, its the script')
-                continue
+        if len(program) > 1 and 'scripts/rename_session_windows.py' in program[1].decode():
+            logging.debug(f'skipping {program[1]}, its the script')
+            continue
 
-            if program_name_stripped in options.ignored_programs:
-                logging.debug(f'skipping {program_name_stripped}, its ignored')
-                continue
+        if program_name_stripped in options.ignored_programs:
+            logging.debug(f'skipping {program_name_stripped}, its ignored')
+            continue
 
-            # Ignore shells
-            if program_name_stripped in options.shells:
-                shell_program = parse_shell_command(program)
-                logging.debug(f'its a shell, parsed shell program {shell_program}')
-                return shell_program
+        # Ignore shells
+        if program_name_stripped in options.shells:
+            shell_program = parse_shell_command(program)
+            logging.debug(f'its a shell, parsed shell program {shell_program}')
+            return shell_program
 
-            if not options.show_program_args:
-                return program[0].decode()
-
-            return b' '.join(program).decode()
+        return program_text(program, options)
 
     return None
 
@@ -354,13 +363,14 @@ def rename_window(server: Server, window_id: str, window_name: str, max_name_len
 def get_panes_programs(session: Session, options: Options) -> List[Pane]:
     session_active_panes = get_session_active_panes(session)
     try:
-        output_bytes = subprocess.check_output(['ps', '-a', '-oppid,command'])
+        # -A, not -a: -a hides session leaders, and the pane process is one
+        output_bytes = subprocess.check_output(['ps', '-A', '-opid,ppid,command'])
         all_lines_bytes = output_bytes.splitlines()[1:]
         running_programs = [line for line in all_lines_bytes if b'<defunct>' not in line]
         logging.debug(f'running_programs={running_programs}')
     # can occur if ps has empty output
     except subprocess.CalledProcessError:
-        logging.warning('nothing returned from `ps -a -oppid,command`')
+        logging.warning('nothing returned from `ps -A -opid,ppid,command`')
         running_programs = []
 
     return [Pane(p, get_current_program(running_programs, p, options)) for p in session_active_panes]
