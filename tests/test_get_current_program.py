@@ -39,3 +39,18 @@ def test_ignored_pane_process():
 def test_other_pane_children_ignored():
     ps = [b'100 1 zsh', b'300 99 htop']
     assert get_current_program(ps, PANE, Options()) is None
+
+
+def test_child_rename_script_skipped():
+    ps = [b'100 1 zsh', b'200 100 python3 /p/scripts/rename_session_windows.py', b'300 100 htop']
+    assert get_current_program(ps, PANE, Options()) == 'htop'
+
+
+def test_ignored_child_skipped():
+    ps = [b'100 1 zsh', b'200 100 sqlite3 db', b'300 100 htop']
+    assert get_current_program(ps, PANE, Options(ignored_programs=['sqlite3'])) == 'htop'
+
+
+def test_child_shell_script():
+    ps = [b'100 1 zsh', b'200 100 /bin/bash /home/me/bin/deploy.sh prod']
+    assert get_current_program(ps, PANE, Options()) == 'deploy.sh prod'

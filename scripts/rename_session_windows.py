@@ -291,18 +291,20 @@ def get_current_program(running_programs: List[bytes], pane: TmuxPane, options: 
         raise ValueError(f'Pane id is none, pane: {pane}')
 
     pane_pid = int(pane.pane_pid)
-    processes = [p for p in (line.split() for line in running_programs) if len(p) > 2]
+    processes = [line.split() for line in running_programs]
     logging.debug(f"searching for active pane's program with pane_pid={pane_pid}")
 
     # `new-window <cmd>`: the shell execs the command, so the pane process itself is the program
     own = next((p[2:] for p in processes if int(p[0]) == pane_pid), None)
     if own is not None and strip_program_name(own) not in options.shells:
-        if strip_program_name(own) in options.ignored_programs:
-            logging.debug(f'pane process {own} is ignored')
-            return None
-        return program_text(own, options)
+        logging.debug(f'pane process is the program: {own}')
+        return None if strip_program_name(own) in options.ignored_programs else program_text(own, options)
 
-    for program in (p[2:] for p in processes if int(p[1]) == pane_pid):
+    return get_child_program([p[2:] for p in processes if int(p[1]) == pane_pid], options)
+
+
+def get_child_program(children: List[List[bytes]], options: Options) -> Optional[str]:
+    for program in children:
         program_name_stripped = strip_program_name(program)
         logging.debug(f'program={program} program_name_stripped={program_name_stripped}')
 
