@@ -243,6 +243,18 @@ E.g: `git diff` running in `long_dir/my_repo` will show `git diff:my_repo`
 set -g @tmux_window_dir_programs "['nvim', 'vim', 'vi', 'git']"
 ```
 
+### `@tmux_window_name_git_programs`
+
+Programs that will show the git repo and branch, without the program args.
+The repo is the main repo name, also in a worktree. A detached HEAD shows the short sha.
+Outside a git repo, they show the dir name like `dir_programs`.
+
+E.g: `codex resume` running in `my_repo/src` on branch `main` will show `codex:my_repo@main`
+
+```tmux.conf
+set -g @tmux_window_name_git_programs "['claude', 'opencode', 'codex']" # Default is []
+```
+
 ### `@tmux_window_name_ignored_programs`
 
 Programs that will be skipped/ignored when looking for active program.

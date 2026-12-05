@@ -179,6 +179,7 @@ class IconStyle(str, Enum):
 class Options:
     shells: List[str] = field(default_factory=lambda: ['bash', 'fish', 'sh', 'zsh'])
     dir_programs: List[str] = field(default_factory=lambda: ['nvim', 'vim', 'vi', 'git'])
+    git_programs: List[str] = field(default_factory=lambda: [])
     ignored_programs: List[str] = field(default_factory=lambda: [])
     ignore_program_diffs: bool = False
     max_name_len: int = 20
@@ -341,6 +342,45 @@ def get_program_if_dir(program_line: str, dir_programs: List[str]) -> Optional[s
     return None
 
 
+def program_with_path(program: str, path: str, options: Options) -> str:
+    program, style = substitute_name(program, options.substitute_sets, options, True)
+    return f'{program}{" " if style.icon_set else ":"}{"" if style.only_icon else path}'
+
+
+def git_label(path: str) -> Optional[str]:
+    """`repo@branch` of the git repo at path (short sha when detached), None outside a repo"""
+    try:
+        out = subprocess.run(
+            # full sha first: --abbrev-ref sticks to later revs, and --short allows only one rev
+            ['git', '-C', os.path.expanduser(path), 'rev-parse', '--path-format=absolute']
+            + ['--git-common-dir', 'HEAD', '--abbrev-ref', 'HEAD'],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+    common_dir, sha, branch = out.splitlines()
+    common = Path(common_dir)
+    # worktrees share the common dir of the main repo; bare repos are `name.git`
+    repo = common.parent.name if common.name == '.git' else re.sub(r'\.git$', '', common.name)
+    return f'{repo}@{sha[:7] if branch == "HEAD" else branch}'
+
+
+def git_program_name(program_line: str, path: Optional[str], options: Options) -> Optional[str]:
+    program = get_program_if_dir(program_line, options.git_programs)
+    if program is None or path is None:
+        return None
+
+    label = git_label(path)
+    if label is None:
+        return None
+
+    # drop args: `codex resume` -> `codex`
+    return program_with_path(program.split()[0], label, options)
+
+
 def get_session_active_panes(session: Session) -> List[TmuxPane]:
     session_windows_ids = [window.window_id for window in session.windows]
 
@@ -399,7 +439,13 @@ def rename_windows(server: Server, options: Options):
                 logging.debug(f'tmux winodw isnt enabled in {pane.info.window_id}')
                 continue
 
-            program_name = get_program_if_dir(str(pane.program), options.dir_programs)
+            git_name = git_program_name(str(pane.program), pane.info.pane_current_path, options)
+            if git_name is not None:
+                rename_window(server, str(pane.info.window_id), git_name, options.max_name_len, options)
+                continue
+
+            # outside a repo, git programs show the dir like dir programs
+            program_name = get_program_if_dir(str(pane.program), options.dir_programs + options.git_programs)
             if program_name is not None:
                 logging.debug(f'program is a dir program, program:{str(pane.program)}')
                 pane.program = program_name
@@ -424,8 +470,7 @@ def rename_windows(server: Server, options: Options):
             logging.debug(f'processing exclusive_path: display_path={display_path} p.program={p.program}')
             display_path, _ = substitute_name(str(display_path), options.dir_substitute_sets, options, False)
             if p.program is not None:
-                p.program, style = substitute_name(p.program, options.substitute_sets, options, True)
-                display_path = f'{p.program}{" " if style.icon_set else ":"}{"" if style.only_icon else display_path}'
+                display_path = program_with_path(p.program, display_path, options)
 
             rename_window(server, str(p.info.window_id), str(display_path), options.max_name_len, options)
 
