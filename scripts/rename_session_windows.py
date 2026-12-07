@@ -61,9 +61,8 @@ def get_option(server: Server, option: str, default: Any) -> Any:
     if len(out) == 0:
         return default
 
-    # If the option is icon_style and the output looks like a bare string (not quoted)
-    # wrap it in quotes to avoid NameError when evaluating
-    if option == 'icon_style' and out[0] and not (out[0].startswith("'") or out[0].startswith('"')):
+    # A bare (unquoted) string option is returned as is: eval fails on it, e.g. `{program}:{repo}`
+    if option in ('icon_style', 'git_format') and out[0] and not (out[0].startswith("'") or out[0].startswith('"')):
         return out[0]  # Return the raw string value
 
     try:
@@ -180,6 +179,7 @@ class Options:
     shells: List[str] = field(default_factory=lambda: ['bash', 'fish', 'sh', 'zsh'])
     dir_programs: List[str] = field(default_factory=lambda: ['nvim', 'vim', 'vi', 'git'])
     git_programs: List[str] = field(default_factory=lambda: [])
+    git_format: Optional[str] = None  # placeholders: {program} {repo} {branch}; None is `program:repo@branch`
     ignored_programs: List[str] = field(default_factory=lambda: [])
     ignore_program_diffs: bool = False
     max_name_len: int = 20
@@ -347,8 +347,8 @@ def program_with_path(program: str, path: str, options: Options) -> str:
     return f'{program}{" " if style.icon_set else ":"}{"" if style.only_icon else path}'
 
 
-def git_label(path: str) -> Optional[str]:
-    """`repo@branch` of the git repo at path (short sha when detached), None outside a repo"""
+def git_label(path: str) -> Optional[Tuple[str, str]]:
+    """`(repo, branch)` of the git repo at path (short sha when detached), None outside a repo"""
     try:
         out = subprocess.run(
             # full sha first: --abbrev-ref sticks to later revs, and --short allows only one rev
@@ -365,7 +365,7 @@ def git_label(path: str) -> Optional[str]:
     common = Path(common_dir)
     # worktrees share the common dir of the main repo; bare repos are `name.git`
     repo = common.parent.name if common.name == '.git' else re.sub(r'\.git$', '', common.name)
-    return f'{repo}@{sha[:7] if branch == "HEAD" else branch}'
+    return repo, sha[:7] if branch == 'HEAD' else branch
 
 
 def git_program_name(program_line: str, path: Optional[str], options: Options) -> Optional[str]:
@@ -377,8 +377,17 @@ def git_program_name(program_line: str, path: Optional[str], options: Options) -
     if label is None:
         return None
 
+    repo, branch = label
     # drop args: `codex resume` -> `codex`
-    return program_with_path(program.split()[0], label, options)
+    program = program.split()[0]
+    if options.git_format is not None:
+        styled, _ = substitute_name(program, options.substitute_sets, options, True)
+        try:
+            return options.git_format.format(program=styled, repo=repo, branch=branch)
+        except (KeyError, IndexError, ValueError) as e:
+            logging.warning(f'bad git_format {options.git_format!r} ({e!r}), using the default')
+
+    return program_with_path(program, f'{repo}@{branch}', options)
 
 
 def get_session_active_panes(session: Session) -> List[TmuxPane]:
