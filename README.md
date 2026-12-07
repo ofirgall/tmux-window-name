@@ -255,6 +255,20 @@ E.g: `codex resume` running in `my_repo/src` on branch `main` will show `codex:m
 set -g @tmux_window_name_git_programs "['claude', 'opencode', 'codex']" # Default is []
 ```
 
+### `@tmux_window_name_git_format`
+
+Name format for `git_programs` in a git repo. Placeholders:
+- `{program}`: program name, with its icon from `icon_style`
+- `{repo}`: repo name
+- `{branch}`: branch name, or the short sha when HEAD is detached
+
+When not set, the name is `program:repo@branch`. An invalid format (e.g. an unknown placeholder) falls back to it and logs a warning.
+
+```tmux.conf
+set -g @tmux_window_name_git_format "{program}@{branch}" # codex@main
+set -g @tmux_window_name_git_format "{program}:{repo}"   # codex:my_repo
+```
+
 ### `@tmux_window_name_ignored_programs`
 
 Programs that will be skipped/ignored when looking for active program.
