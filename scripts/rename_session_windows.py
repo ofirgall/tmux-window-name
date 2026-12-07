@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.7"
+# dependencies = [
+#     "libtmux",
+# ]
+# ///
 
 import logging
 import logging.config
@@ -55,9 +61,8 @@ def get_option(server: Server, option: str, default: Any) -> Any:
     if len(out) == 0:
         return default
 
-    # If the option is icon_style and the output looks like a bare string (not quoted)
-    # wrap it in quotes to avoid NameError when evaluating
-    if option == 'icon_style' and out[0] and not (out[0].startswith("'") or out[0].startswith('"')):
+    # A bare (unquoted) string option is returned as is: eval fails on it, e.g. `{program}:{repo}`
+    if option in ('icon_style', 'git_format') and out[0] and not (out[0].startswith("'") or out[0].startswith('"')):
         return out[0]  # Return the raw string value
 
     try:
@@ -132,11 +137,13 @@ def enable_user_rename_hook(server: Server):
         Indicator if we should rename the window or not
     """
     current_file = Path(__file__).absolute()
+    launcher = os.environ.get('TMUX_WINDOW_NAME_LAUNCHER', '').strip()
+    invocation = f'{launcher} {current_file}' if launcher else str(current_file)
     server.cmd(
         'set-hook',
         '-g',
         f'after-rename-window[{HOOK_INDEX}]',
-        f'if-shell "[ #{{n:window_name}} -gt 0 ]" "set -w @tmux_window_name_enabled 0" "set -w @tmux_window_name_enabled 1; run-shell "{current_file}"',
+        f'if-shell "[ #{{n:window_name}} -gt 0 ]" "set -w @tmux_window_name_enabled 0" "set -w @tmux_window_name_enabled 1; run-shell \\"{invocation}\\""',
     )
 
 
@@ -171,6 +178,8 @@ class IconStyle(str, Enum):
 class Options:
     shells: List[str] = field(default_factory=lambda: ['bash', 'fish', 'sh', 'zsh'])
     dir_programs: List[str] = field(default_factory=lambda: ['nvim', 'vim', 'vi', 'git'])
+    git_programs: List[str] = field(default_factory=lambda: [])
+    git_format: Optional[str] = None  # placeholders: {program} {repo} {branch}; None is `program:repo@branch`
     ignored_programs: List[str] = field(default_factory=lambda: [])
     ignore_program_diffs: bool = False
     max_name_len: int = 20
@@ -268,42 +277,53 @@ def parse_shell_command(shell_cmd: List[bytes]) -> Optional[str]:
     return ' '.join(shell_cmd_str[1:])
 
 
+def strip_program_name(program: List[bytes]) -> str:
+    # login shells show as `-zsh`
+    return re.sub(USR_BIN_REMOVER[0], USR_BIN_REMOVER[1], program[0].decode().lstrip('-'))
+
+
+def program_text(program: List[bytes], options: Options) -> str:
+    return b' '.join(program if options.show_program_args else program[:1]).decode()
+
+
 def get_current_program(running_programs: List[bytes], pane: TmuxPane, options: Options) -> Optional[str]:
+    """running_programs: `ps -A -opid,ppid,command` lines without the header"""
     if pane.pane_pid is None:
         raise ValueError(f'Pane id is none, pane: {pane}')
 
-    logging.debug(f"searching for active pane's child with pane_pid={pane.pane_pid}")
+    pane_pid = int(pane.pane_pid)
+    processes = [line.split() for line in running_programs]
+    logging.debug(f"searching for active pane's program with pane_pid={pane_pid}")
 
-    for program in running_programs:
-        program = program.split()
+    # `new-window <cmd>`: the shell execs the command, so the pane process itself is the program
+    own = next((p[2:] for p in processes if int(p[0]) == pane_pid), None)
+    if own is not None and strip_program_name(own) not in options.shells:
+        logging.debug(f'pane process is the program: {own}')
+        return None if strip_program_name(own) in options.ignored_programs else program_text(own, options)
 
-        # if pid matches parse program
-        if int(program[0]) == int(pane.pane_pid):
-            program = program[1:]
-            program_name = program[0].decode()
-            program_name_stripped = re.sub(USR_BIN_REMOVER[0], USR_BIN_REMOVER[1], program_name)
-            logging.debug(
-                f'program={program} program_name={program_name} program_name_stripped={program_name_stripped}'
-            )
+    return get_child_program([p[2:] for p in processes if int(p[1]) == pane_pid], options)
 
-            if len(program) > 1 and 'scripts/rename_session_windows.py' in program[1].decode():
-                logging.debug(f'skipping {program[1]}, its the script')
-                continue
 
-            if program_name_stripped in options.ignored_programs:
-                logging.debug(f'skipping {program_name_stripped}, its ignored')
-                continue
+def get_child_program(children: List[List[bytes]], options: Options) -> Optional[str]:
+    for program in children:
+        program_name_stripped = strip_program_name(program)
+        logging.debug(f'program={program} program_name_stripped={program_name_stripped}')
 
-            # Ignore shells
-            if program_name_stripped in options.shells:
-                shell_program = parse_shell_command(program)
-                logging.debug(f'its a shell, parsed shell program {shell_program}')
-                return shell_program
+        if len(program) > 1 and 'scripts/rename_session_windows.py' in program[1].decode():
+            logging.debug(f'skipping {program[1]}, its the script')
+            continue
 
-            if not options.show_program_args:
-                return program[0].decode()
+        if program_name_stripped in options.ignored_programs:
+            logging.debug(f'skipping {program_name_stripped}, its ignored')
+            continue
 
-            return b' '.join(program).decode()
+        # Ignore shells
+        if program_name_stripped in options.shells:
+            shell_program = parse_shell_command(program)
+            logging.debug(f'its a shell, parsed shell program {shell_program}')
+            return shell_program
+
+        return program_text(program, options)
 
     return None
 
@@ -320,6 +340,54 @@ def get_program_if_dir(program_line: str, dir_programs: List[str]) -> Optional[s
                 return p
 
     return None
+
+
+def program_with_path(program: str, path: str, options: Options) -> str:
+    program, style = substitute_name(program, options.substitute_sets, options, True)
+    return f'{program}{" " if style.icon_set else ":"}{"" if style.only_icon else path}'
+
+
+def git_label(path: str) -> Optional[Tuple[str, str]]:
+    """`(repo, branch)` of the git repo at path (short sha when detached), None outside a repo"""
+    try:
+        out = subprocess.run(
+            # full sha first: --abbrev-ref sticks to later revs, and --short allows only one rev
+            ['git', '-C', os.path.expanduser(path), 'rev-parse', '--path-format=absolute']
+            + ['--git-common-dir', 'HEAD', '--abbrev-ref', 'HEAD'],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+    common_dir, sha, branch = out.splitlines()
+    common = Path(common_dir)
+    # worktrees share the common dir of the main repo; bare repos are `name.git`
+    repo = common.parent.name if common.name == '.git' else re.sub(r'\.git$', '', common.name)
+    return repo, sha[:7] if branch == 'HEAD' else branch
+
+
+def git_program_name(program_line: str, path: Optional[str], options: Options) -> Optional[str]:
+    program = get_program_if_dir(program_line, options.git_programs)
+    if program is None or path is None:
+        return None
+
+    label = git_label(path)
+    if label is None:
+        return None
+
+    repo, branch = label
+    # drop args: `codex resume` -> `codex`
+    program = program.split()[0]
+    if options.git_format is not None:
+        styled, _ = substitute_name(program, options.substitute_sets, options, True)
+        try:
+            return options.git_format.format(program=styled, repo=repo, branch=branch)
+        except (KeyError, IndexError, ValueError) as e:
+            logging.warning(f'bad git_format {options.git_format!r} ({e!r}), using the default')
+
+    return program_with_path(program, f'{repo}@{branch}', options)
 
 
 def get_session_active_panes(session: Session) -> List[TmuxPane]:
@@ -346,13 +414,14 @@ def rename_window(server: Server, window_id: str, window_name: str, max_name_len
 def get_panes_programs(session: Session, options: Options) -> List[Pane]:
     session_active_panes = get_session_active_panes(session)
     try:
-        output_bytes = subprocess.check_output(['ps', '-a', '-oppid,command'])
+        # -A, not -a: -a hides session leaders, and the pane process is one
+        output_bytes = subprocess.check_output(['ps', '-A', '-opid,ppid,command'])
         all_lines_bytes = output_bytes.splitlines()[1:]
         running_programs = [line for line in all_lines_bytes if b'<defunct>' not in line]
         logging.debug(f'running_programs={running_programs}')
     # can occur if ps has empty output
     except subprocess.CalledProcessError:
-        logging.warning('nothing returned from `ps -a -oppid,command`')
+        logging.warning('nothing returned from `ps -A -opid,ppid,command`')
         running_programs = []
 
     return [Pane(p, get_current_program(running_programs, p, options)) for p in session_active_panes]
@@ -379,7 +448,13 @@ def rename_windows(server: Server, options: Options):
                 logging.debug(f'tmux winodw isnt enabled in {pane.info.window_id}')
                 continue
 
-            program_name = get_program_if_dir(str(pane.program), options.dir_programs)
+            git_name = git_program_name(str(pane.program), pane.info.pane_current_path, options)
+            if git_name is not None:
+                rename_window(server, str(pane.info.window_id), git_name, options.max_name_len, options)
+                continue
+
+            # outside a repo, git programs show the dir like dir programs
+            program_name = get_program_if_dir(str(pane.program), options.dir_programs + options.git_programs)
             if program_name is not None:
                 logging.debug(f'program is a dir program, program:{str(pane.program)}')
                 pane.program = program_name
@@ -404,8 +479,7 @@ def rename_windows(server: Server, options: Options):
             logging.debug(f'processing exclusive_path: display_path={display_path} p.program={p.program}')
             display_path, _ = substitute_name(str(display_path), options.dir_substitute_sets, options, False)
             if p.program is not None:
-                p.program, style = substitute_name(p.program, options.substitute_sets, options, True)
-                display_path = f'{p.program}{" " if style.icon_set else ":"}{"" if style.only_icon else display_path}'
+                display_path = program_with_path(p.program, display_path, options)
 
             rename_window(server, str(p.info.window_id), str(display_path), options.max_name_len, options)
 
