@@ -87,11 +87,32 @@ vim.api.nvim_create_autocmd({ 'VimEnter', 'VimLeave' }, {
 })
 ```
 
+Or via `uv run --script` (resolves `libtmux` from PEP 723 metadata, no system install needed):
+```lua
+local loop = vim.uv
+
+vim.api.nvim_create_autocmd({ 'VimEnter', 'VimLeave' }, {
+	callback = function()
+		if vim.env.TMUX_PLUGIN_MANAGER_PATH then
+			local script = vim.env.TMUX_PLUGIN_MANAGER_PATH .. '/tmux-window-name/scripts/rename_session_windows.py'
+			loop.spawn('uv', { args = { 'run', '--script', script } })
+		end
+	end,
+})
+```
+
 ### Vim Script autocmd example 
 ```vim
 " update the script path based on your setup
 if !empty($TMUX) && has('job')
   autocmd VimEnter,VimLeave * call job_start(expand('$HOME/.config/tmux/plugins/tmux-window-name/scripts/rename_session_windows.py'))
+endif
+```
+
+Or via `uv run --script`:
+```vim
+if !empty($TMUX) && has('job')
+  autocmd VimEnter,VimLeave * call job_start('uv run --script ' . expand('$HOME/.config/tmux/plugins/tmux-window-name/scripts/rename_session_windows.py'))
 endif
 ```
 
@@ -101,6 +122,15 @@ By default `tmux-window-name` hooks `after-select-window` which trigged when swi
 ```bash
 tmux-window-name() {
 	($TMUX_PLUGIN_MANAGER_PATH/tmux-window-name/scripts/rename_session_windows.py &)
+}
+
+add-zsh-hook chpwd tmux-window-name
+```
+
+Or via `uv run --script`:
+```bash
+tmux-window-name() {
+	(uv run --script $TMUX_PLUGIN_MANAGER_PATH/tmux-window-name/scripts/rename_session_windows.py &)
 }
 
 add-zsh-hook chpwd tmux-window-name
@@ -129,6 +159,19 @@ To make the shortest path as possible the plugin finds the shortest not common p
 --- 
 
 ## Installation
+
+### Recommended: install [uv](https://docs.astral.sh/uv/)
+
+If `uv` is on your `PATH`, the plugin auto-detects it and runs the script via `uv run --script`. `libtmux` is resolved from inline script metadata; the steps below for `pip install libtmux` and `dataclasses` are **not needed** in this case.
+
+Install uv:
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+If `uv` is not present, the plugin falls back to `python3` and requires `libtmux` to be installed manually — see the next section.
+
+---
 
 ### Install libtmux (must)
 _**Note**_: Make sure you are using the `user` python and not `sudo` python or `virutalenv` python!
@@ -198,6 +241,32 @@ E.g: `git diff` running in `long_dir/my_repo` will show `git diff:my_repo`
 
 ```tmux.conf
 set -g @tmux_window_name_dir_programs "['nvim', 'vim', 'vi', 'git']"
+```
+
+### `@tmux_window_name_git_programs`
+
+Programs that will show the git repo and branch, without the program args.
+The repo is the main repo name, also in a worktree. A detached HEAD shows the short sha.
+Outside a git repo, they show the dir name like `dir_programs`.
+
+E.g: `codex resume` running in `my_repo/src` on branch `main` will show `codex:my_repo@main`
+
+```tmux.conf
+set -g @tmux_window_name_git_programs "['claude', 'opencode', 'codex']" # Default is []
+```
+
+### `@tmux_window_name_git_format`
+
+Name format for `git_programs` in a git repo. Placeholders:
+- `{program}`: program name, with its icon from `icon_style`
+- `{repo}`: repo name
+- `{branch}`: branch name, or the short sha when HEAD is detached
+
+When not set, the name is `program:repo@branch`. An invalid format (e.g. an unknown placeholder) falls back to it and logs a warning.
+
+```tmux.conf
+set -g @tmux_window_name_git_format "{program}@{branch}" # codex@main
+set -g @tmux_window_name_git_format "{program}:{repo}"   # codex:my_repo
 ```
 
 ### `@tmux_window_name_ignored_programs`
